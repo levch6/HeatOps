@@ -1,0 +1,81 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum NodeType {
+  BOILER
+  BUILDING
+}
+
+enum NodeStatus {
+  NORMAL
+  RISK
+  CRITICAL
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+model Node {
+  id          String       @id @default(cuid())
+  name        String
+  type        NodeType
+  lat         Float
+  lng         Float
+  status      NodeStatus   @default(NORMAL)
+  address     String?
+  capacity    Float?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  telemetry        Telemetry[]
+  alerts           Alert[]
+  connectionsFrom  Connection[] @relation("FromNode")
+  connectionsTo    Connection[] @relation("ToNode")
+
+  @@map("nodes")
+}
+
+model Connection {
+  id         String   @id @default(cuid())
+  fromNodeId String
+  toNodeId   String
+  fromNode   Node     @relation("FromNode", fields: [fromNodeId], references: [id])
+  toNode     Node     @relation("ToNode", fields: [toNodeId], references: [id])
+
+  @@map("connections")
+}
+
+model Telemetry {
+  id          String   @id @default(cuid())
+  nodeId      String
+  node        Node     @relation(fields: [nodeId], references: [id])
+  temperature Float
+  pressure    Float
+  load        Float
+  timestamp   DateTime @default(now())
+
+  @@index([nodeId, timestamp])
+  @@map("telemetry")
+}
+
+model Alert {
+  id         String        @id @default(cuid())
+  nodeId     String
+  node       Node          @relation(fields: [nodeId], references: [id])
+  severity   AlertSeverity
+  message    String
+  isResolved Boolean       @default(false)
+  createdAt  DateTime      @default(now())
+  resolvedAt DateTime?
+
+  @@index([nodeId, createdAt])
+  @@map("alerts")
+}
