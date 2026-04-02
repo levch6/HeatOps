@@ -1,0 +1,15 @@
+# Development override — only the database runs in Docker.
+# API and Web run locally with hot-reload via: npm run dev
+#
+# Usage: make dev
+#   OR:  docker compose --env-file .env.docker -f docker-compose.yml -f docker-compose.dev.yml up -d db
+services:
+  api:
+    profiles:
+      - disabled
+  web:
+    profiles:
+      - disabled
+  db:
+    ports:
+      - "${DB_PORT:-5432}:5432"
