@@ -1,5 +1,23 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { NodeType } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service.js';
+
+interface CreateNodeDto {
+  name: string;
+  type: NodeType;
+  lat: number;
+  lng: number;
+  address?: string;
+  capacity?: number;
+}
+
+interface UpdateNodeDto {
+  name?: string;
+  lat?: number;
+  lng?: number;
+  address?: string;
+  capacity?: number;
+}
 
 @Injectable()
 export class NodesService {
@@ -8,13 +26,8 @@ export class NodesService {
   async findAll() {
     const nodes = await this.prisma.node.findMany({
       include: {
-        telemetry: {
-          orderBy: { timestamp: 'desc' },
-          take: 1,
-        },
-        _count: {
-          select: { alerts: { where: { isResolved: false } } },
-        },
+        telemetry: { orderBy: { timestamp: 'desc' }, take: 1 },
+        _count: { select: { alerts: { where: { isResolved: false } } } },
       },
       orderBy: { name: 'asc' },
     });
@@ -37,22 +50,29 @@ export class NodesService {
     const node = await this.prisma.node.findUnique({
       where: { id },
       include: {
-        telemetry: {
-          orderBy: { timestamp: 'desc' },
-          take: 1,
-        },
-        alerts: {
-          where: { isResolved: false },
-          orderBy: { createdAt: 'desc' },
-          take: 10,
-        },
+        telemetry: { orderBy: { timestamp: 'desc' }, take: 1 },
+        alerts: { where: { isResolved: false }, orderBy: { createdAt: 'desc' }, take: 10 },
         connectionsFrom: { include: { toNode: true } },
         connectionsTo: { include: { fromNode: true } },
       },
     });
-
     if (!node) throw new NotFoundException(`Node ${id} not found`);
-
     return node;
+  }
+
+  async create(data: CreateNodeDto) {
+    return this.prisma.node.create({ data });
+  }
+
+  async update(id: string, data: UpdateNodeDto) {
+    const node = await this.prisma.node.findUnique({ where: { id } });
+    if (!node) throw new NotFoundException(`Node ${id} not found`);
+    return this.prisma.node.update({ where: { id }, data });
+  }
+
+  async remove(id: string) {
+    const node = await this.prisma.node.findUnique({ where: { id } });
+    if (!node) throw new NotFoundException(`Node ${id} not found`);
+    return this.prisma.node.delete({ where: { id } });
   }
 }

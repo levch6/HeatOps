@@ -1,5 +1,6 @@
-import { PrismaClient, NodeType, NodeStatus, AlertSeverity } from '@prisma/client';
+import { PrismaClient, NodeType, NodeStatus, AlertSeverity, UserRole } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
+import * as bcrypt from 'bcryptjs';
 
 const connectionString = process.env.DATABASE_URL || 'postgresql://renat@localhost:5432/heatops';
 const adapter = new PrismaPg({ connectionString });
@@ -139,7 +140,29 @@ async function main() {
   console.log(`   ${telemetryRecords.length} telemetry records`);
 }
 
+async function seedUsers() {
+  console.log('Seeding users...');
+
+  const users = [
+    { email: 'admin@heatops.ua',    password: 'admin123', firstName: 'Адмін',  lastName: 'Системний',  role: UserRole.ADMIN,    position: 'Системний адміністратор' },
+    { email: 'engineer@heatops.ua', password: 'eng123',   firstName: 'Олена',  lastName: 'Коваленко',  role: UserRole.ENGINEER, position: 'Головний інженер' },
+    { email: 'operator@heatops.ua', password: 'oper123',  firstName: 'Іван',   lastName: 'Шевченко',   role: UserRole.OPERATOR, position: 'Оператор зміни' },
+    { email: 'viewer@heatops.ua',   password: 'view123',  firstName: 'Марія',  lastName: 'Бондар',     role: UserRole.VIEWER,   position: 'Аналітик' },
+  ];
+
+  for (const u of users) {
+    const passwordHash = await bcrypt.hash(u.password, 10);
+    await prisma.user.upsert({
+      where: { email: u.email },
+      update: { passwordHash, firstName: u.firstName, lastName: u.lastName, role: u.role, position: u.position },
+      create: { email: u.email, passwordHash, firstName: u.firstName, lastName: u.lastName, role: u.role, position: u.position },
+    });
+    console.log(`   ✓ ${u.email} (${u.role})`);
+  }
+}
+
 main()
+  .then(() => seedUsers())
   .catch((e) => {
     console.error(e);
     process.exit(1);
