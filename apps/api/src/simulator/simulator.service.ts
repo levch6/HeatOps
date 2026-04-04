@@ -4,7 +4,17 @@ import { TelemetryGateway } from '../telemetry/telemetry.gateway';
 import { NodeStatus, AlertSeverity, NodeType } from '@prisma/client';
 
 function rand(min: number, max: number) {
-  return Math.random() * (max - min) + min;
+  return parseFloat((Math.random() * (max - min) + min).toFixed(1));
+}
+
+// Pick n random items from arr without repetition
+function sample<T>(arr: T[], n: number): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy.slice(0, n);
 }
 
 @Injectable()
@@ -23,69 +33,138 @@ export class SimulatorService {
     if (!boiler) throw new NotFoundException(`Boiler ${boilerId} not found`);
     if (boiler.type !== NodeType.BOILER) throw new NotFoundException(`Node ${boilerId} is not a boiler`);
 
-    const affectedBuildings = boiler.connectionsFrom.map((c) => c.toNode);
-    const affectedNodeIds = affectedBuildings.map((b) => b.id);
+    const allBuildings = boiler.connectionsFrom.map((c) => c.toNode);
+    const allBuildingIds = allBuildings.map((b) => b.id);
 
-    // 1. Set boiler CRITICAL with crashed telemetry
+    // Split buildings: ~60% fully critical (no heat), ~40% risk (degraded pressure/temp)
+    const criticalCount = Math.max(1, Math.ceil(allBuildings.length * 0.6));
+    const criticalBuildings = sample(allBuildings, criticalCount);
+    const riskBuildings = allBuildings.filter((b) => !criticalBuildings.find((c) => c.id === b.id));
+
+    const criticalIds = criticalBuildings.map((b) => b.id);
+    const riskIds = riskBuildings.map((b) => b.id);
+
+    // ── 1. Update node statuses ─────────────────────────────────────────────
     await this.prisma.node.update({
       where: { id: boilerId },
       data: { status: NodeStatus.CRITICAL },
     });
-    await this.prisma.telemetry.create({
-      data: { nodeId: boilerId, temperature: 15, pressure: 1, load: 0 },
-    });
+    if (criticalIds.length) {
+      await this.prisma.node.updateMany({
+        where: { id: { in: criticalIds } },
+        data: { status: NodeStatus.CRITICAL },
+      });
+    }
+    if (riskIds.length) {
+      await this.prisma.node.updateMany({
+        where: { id: { in: riskIds } },
+        data: { status: NodeStatus.RISK },
+      });
+    }
 
-    // 2. Set all connected buildings CRITICAL
-    await this.prisma.node.updateMany({
-      where: { id: { in: affectedNodeIds } },
-      data: { status: NodeStatus.CRITICAL },
+    // ── 2. Write telemetry ──────────────────────────────────────────────────
+    // Boiler: temperature collapsed, pressure spiked briefly then dropped, load 0
+    await this.prisma.telemetry.create({
+      data: { nodeId: boilerId, temperature: rand(12, 18), pressure: rand(0.5, 1.2), load: 0 },
     });
+    // Critical buildings: no heat, very low pressure
     await Promise.all(
-      affectedNodeIds.map((nodeId) =>
+      criticalIds.map((nodeId) =>
         this.prisma.telemetry.create({
-          data: { nodeId, temperature: 12, pressure: 1, load: 0 },
+          data: { nodeId, temperature: rand(10, 14), pressure: rand(0.3, 0.8), load: 0 },
+        }),
+      ),
+    );
+    // Risk buildings: degraded — low temp, low-ish pressure, reduced load
+    await Promise.all(
+      riskIds.map((nodeId) =>
+        this.prisma.telemetry.create({
+          data: { nodeId, temperature: rand(15, 19), pressure: rand(1.0, 1.8), load: rand(5, 20) },
         }),
       ),
     );
 
-    // 3. Create alerts
-    const boilerAlert = await this.prisma.alert.create({
-      data: {
-        nodeId: boilerId,
-        severity: AlertSeverity.CRITICAL,
-        message: 'Критичне падіння температури',
-      },
-    });
+    // ── 3. Create alerts ────────────────────────────────────────────────────
 
-    const buildingAlerts = await Promise.all(
-      affectedNodeIds.map((nodeId) =>
+    // Boiler gets multiple alerts — the full failure sequence
+    const boilerAlerts = await Promise.all([
+      this.prisma.alert.create({
+        data: { nodeId: boilerId, severity: AlertSeverity.CRITICAL, message: 'Критичне падіння температури теплоносія' },
+      }),
+      this.prisma.alert.create({
+        data: { nodeId: boilerId, severity: AlertSeverity.CRITICAL, message: 'Аварійне відключення насосного агрегату' },
+      }),
+      this.prisma.alert.create({
+        data: { nodeId: boilerId, severity: AlertSeverity.WARNING, message: 'Тиск у подавальному трубопроводі нижче норми' },
+      }),
+      this.prisma.alert.create({
+        data: { nodeId: boilerId, severity: AlertSeverity.WARNING, message: 'Перевищення допустимого часу розпалювання пальника' },
+      }),
+    ]);
+
+    // Critical buildings — heat loss
+    const criticalBuildingAlertMessages = [
+      'Втрата теплопостачання',
+      'Температура в системі опалення нижче допустимої',
+      'Відсутнє гаряче водопостачання',
+    ];
+    const criticalBuildingAlerts = await Promise.all(
+      criticalIds.map((nodeId, i) =>
         this.prisma.alert.create({
           data: {
             nodeId,
             severity: AlertSeverity.CRITICAL,
-            message: 'Втрата теплопостачання',
+            message: criticalBuildingAlertMessages[i % criticalBuildingAlertMessages.length],
           },
         }),
       ),
     );
 
-    // 4. Emit WebSocket events
+    // Risk buildings — pressure/temperature degradation warnings
+    const riskMessages = [
+      'Знижений тиск у зворотному трубопроводі',
+      'Температура теплоносія нижче розрахункової',
+      'Витік теплоносія в системі розподілу',
+      'Недостатній перепад тиску на введенні',
+    ];
+    const riskBuildingAlerts = await Promise.all(
+      riskIds.map((nodeId, i) =>
+        this.prisma.alert.create({
+          data: {
+            nodeId,
+            severity: AlertSeverity.WARNING,
+            message: riskMessages[i % riskMessages.length],
+          },
+        }),
+      ),
+    );
+
+    // ── 4. Emit WebSocket events ────────────────────────────────────────────
     this.gateway.emitNodeStatus({ nodeId: boilerId, status: NodeStatus.CRITICAL, previousStatus: boiler.status });
-    for (const building of affectedBuildings) {
-      this.gateway.emitNodeStatus({ nodeId: building.id, status: NodeStatus.CRITICAL, previousStatus: building.status });
+
+    for (const b of criticalBuildings) {
+      this.gateway.emitNodeStatus({ nodeId: b.id, status: NodeStatus.CRITICAL, previousStatus: b.status });
+    }
+    for (const b of riskBuildings) {
+      this.gateway.emitNodeStatus({ nodeId: b.id, status: NodeStatus.RISK, previousStatus: b.status });
     }
 
-    this.gateway.emitAlertNew({ id: boilerAlert.id, nodeId: boilerId, severity: boilerAlert.severity, message: boilerAlert.message });
-    for (const alert of buildingAlerts) {
+    for (const alert of boilerAlerts) {
+      this.gateway.emitAlertNew({ id: alert.id, nodeId: boilerId, severity: alert.severity, message: alert.message });
+    }
+    for (const alert of criticalBuildingAlerts) {
+      this.gateway.emitAlertNew({ id: alert.id, nodeId: alert.nodeId, severity: alert.severity, message: alert.message });
+    }
+    for (const alert of riskBuildingAlerts) {
       this.gateway.emitAlertNew({ id: alert.id, nodeId: alert.nodeId, severity: alert.severity, message: alert.message });
     }
 
-    this.gateway.emitSimulatorAccident(boilerId, affectedNodeIds);
+    this.gateway.emitSimulatorAccident(boilerId, allBuildingIds);
 
     return {
       boilerId,
-      affectedNodes: affectedNodeIds,
-      alertsCreated: 1 + buildingAlerts.length,
+      affectedNodes: allBuildingIds,
+      alertsCreated: boilerAlerts.length + criticalBuildingAlerts.length + riskBuildingAlerts.length,
     };
   }
 
